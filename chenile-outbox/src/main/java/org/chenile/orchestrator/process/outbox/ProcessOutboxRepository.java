@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import org.chenile.core.context.ContextContainer;
+import org.chenile.core.tenant.TenantScope;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -17,9 +18,20 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ProcessOutboxRepository {
   private final JdbcTemplate jdbc;
   private final TransactionTemplate independent;
+  private final TenantScope tenantScope;
 
   public ProcessOutboxRepository(JdbcTemplate jdbc, PlatformTransactionManager manager) {
+    this(jdbc, manager, null);
+  }
+
+  /**
+   * @param tenantScope tells which tenant's database a command was claimed from, when the poller is
+   *     draining one tenant at a time; may be null
+   */
+  public ProcessOutboxRepository(
+      JdbcTemplate jdbc, PlatformTransactionManager manager, TenantScope tenantScope) {
     this.jdbc = jdbc;
+    this.tenantScope = tenantScope;
     independent = new TransactionTemplate(manager);
     independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
@@ -110,8 +122,21 @@ update chenile_process_outbox set status='RUNNING', started_at=coalesce(started_
   public void handleAndComplete(OutboxCommand command, OutboxCommandLifecycle<?> handler) {
     var context = ContextContainer.getInstance();
     var callerContext = context.snapshot();
-    // The transaction below takes its connection from the caller's (polling) tenant. A row without
-    // a tenant keeps that tenant, so nested work routes to the same database instead of the default.
+    // When the poller drains one tenant's database at a time (the tenant is pinned), the row lives in
+    // that tenant's database. A row tagged with another tenant would split its work across two
+    // databases, so it is refused. Without a pin (one shared database, or in-VM draining on a request
+    // thread) rows of any tenant are handled, each in its own tenant's context.
+    String pinnedTenant = tenantScope == null ? null : tenantScope.pinnedTenant();
+    if (present(command.tenantId) && present(pinnedTenant) && !command.tenantId.equals(pinnedTenant))
+      throw new IllegalStateException(
+          "Outbox command "
+              + command.id
+              + " belongs to tenant '"
+              + command.tenantId
+              + "' but was claimed from tenant '"
+              + pinnedTenant
+              + "''s database");
+    // A row without a tenant keeps the polling tenant, so nested work routes to the same database.
     String commandTenant =
         command.tenantId == null || command.tenantId.isBlank()
             ? context.getTenant()
@@ -360,9 +385,24 @@ update chenile_process_outbox set status='PENDING', attempt=0, visible_after=?,
     return c;
   }
 
-  private static void requireTransaction() {
+  /**
+   * Outbox writes and receipts must commit with the caller's business change, so they need the
+   * caller's transaction and its connection. If the transaction manager holds no connection for the
+   * JdbcTemplate's DataSource, the two use different DataSources and the write would commit on its
+   * own; that is a configuration error, reported here rather than discovered as lost atomicity.
+   */
+  private void requireTransaction() {
     if (!TransactionSynchronizationManager.isActualTransactionActive())
       throw new IllegalStateException("Outbox writes require a producer transaction");
+    if (!TransactionSynchronizationManager.hasResource(jdbc.getDataSource()))
+      throw new IllegalStateException(
+          "The transaction holds no connection for the outbox's DataSource: the JdbcTemplate and the"
+              + " transaction manager use different DataSources, so outbox writes would not commit"
+              + " with the business change");
+  }
+
+  private boolean present(String value) {
+    return value != null && !value.isBlank();
   }
 
   private static Instant instant(ResultSet rs, String column) throws SQLException {

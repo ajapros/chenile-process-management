@@ -1,6 +1,6 @@
 package org.chenile.orchestrator.process.tenantbdd;
 
-import static org.chenile.orchestrator.process.configuration.ProcessOutboxConfiguration.MULTI_TENANT_DATA_SOURCES;
+import static org.chenile.core.tenant.ConfiguredTenantSupplier.MULTI_TENANT_DATA_SOURCES;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -12,8 +12,7 @@ import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
 import org.chenile.core.context.ContextContainer;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.chenile.core.tenant.TenantScope;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -24,7 +23,7 @@ import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
 /**
  * A database per tenant, set up the way Chenile's multi-datasource-utils sets it up: a {@code
  * multiTenantTargetDataSources} map of tenant pools and a primary routing DataSource that picks the
- * pool from the {@link ContextContainer} tenant, falling back to {@value #DEFAULT_TENANT} when there
+ * pool from the tenant pinned by {@link TenantScope} or else the {@link ContextContainer} tenant, falling back to {@value #DEFAULT_TENANT} when there
  * is no tenant and failing for an unknown one.
  *
  * <p>multi-datasource-utils itself is not used because its configuration is unconditional: on the
@@ -64,7 +63,7 @@ public class TenantDataSources {
 
   @Bean
   @Primary
-  DataSource dataSource() throws SQLException {
+  DataSource dataSource(TenantScope tenantScope) throws SQLException {
     Map<String, DataSource> tenants = multiTenantTargetDataSources();
     // The startup thread must not carry a tenant left behind by an earlier test.
     ContextContainer.getInstance().clear();
@@ -72,7 +71,9 @@ public class TenantDataSources {
         new AbstractRoutingDataSource() {
           @Override
           protected Object determineCurrentLookupKey() {
-            String tenant = ContextContainer.getInstance().getTenant();
+            // As in multi-datasource-utils' TenantRoutingDataSource: the pinned tenant first.
+            String tenant = tenantScope.pinnedTenant();
+            if (tenant == null) tenant = ContextContainer.getInstance().getTenant();
             return tenant == null || tenant.isBlank() ? null : tenant.trim();
           }
         };
@@ -84,24 +85,17 @@ public class TenantDataSources {
 
   /**
    * Hibernate's ddl-auto only reaches the default tenant's database, so the JPA tables of every
-   * other tenant are created here, with that tenant set so the routing DataSource reaches it. This
-   * runs after all singletons exist and before the outbox poller is scheduled.
+   * other tenant are created here, as that tenant, so the routing DataSource reaches it. This is an
+   * ordinary bean rather than a startup callback: beans are all created before any {@code
+   * SmartInitializingSingleton} runs, and chenile-scheduler-db's startup load (one of those
+   * callbacks) already reads every tenant's {@code chenile_schedule} table.
    */
   @Bean
-  SmartInitializingSingleton tenantJpaSchemas(ObjectProvider<EntityManagerFactory> factory) {
-    return () -> {
-      var context = ContextContainer.getInstance();
-      var saved = context.snapshot();
-      try {
-        for (String tenant : TENANTS) {
-          if (tenant.equals(DEFAULT_TENANT)) continue;
-          context.clear();
-          context.setTenant(tenant);
-          factory.getObject().getSchemaManager().create(true);
-        }
-      } finally {
-        context.restore(saved);
-      }
-    };
+  Object tenantJpaSchemas(EntityManagerFactory factory, TenantScope tenantScope) {
+    for (String tenant : TENANTS) {
+      if (tenant.equals(DEFAULT_TENANT)) continue;
+      tenantScope.run(tenant, () -> factory.getSchemaManager().create(true));
+    }
+    return TENANTS;
   }
 }

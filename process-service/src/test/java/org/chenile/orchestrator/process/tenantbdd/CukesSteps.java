@@ -1,17 +1,22 @@
 package org.chenile.orchestrator.process.tenantbdd;
 
-import static org.chenile.orchestrator.process.configuration.ProcessOutboxConfiguration.MULTI_TENANT_DATA_SOURCES;
+import static org.chenile.core.tenant.ConfiguredTenantSupplier.MULTI_TENANT_DATA_SOURCES;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import io.cucumber.java.Before;
 import io.cucumber.java.en.Then;
+import io.cucumber.java.en.When;
 import io.cucumber.spring.CucumberContextConfiguration;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
+import org.chenile.orchestrator.process.model.ProcessDto;
 import org.chenile.orchestrator.process.test.SharedData;
 import org.chenile.orchestrator.process.test.SpringConfig;
+import org.chenile.trigger.TriggerService;
+import org.chenile.trigger.model.TriggerInput;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
@@ -64,6 +69,45 @@ public class CukesSteps {
         0L,
         waiting);
     assertEquals("DEAD commands in tenant " + tenant + "'s outbox", 0L, count(outbox, "status = 'DEAD'"));
+  }
+
+  /**
+   * Raises ProcessCreate the way the scheduler or file watch does: from a thread that has no tenant
+   * in its context, with the tenant only in the trigger's headers.
+   */
+  @When("a background thread raises ProcessCreate for tenant {string} with description {string}")
+  public void backgroundTrigger(String tenant, String description) throws Exception {
+    TriggerService triggers = application.getBean(TriggerService.class);
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread thread =
+        new Thread(
+            () -> {
+              try {
+                ProcessDto process = new ProcessDto();
+                process.processDefName = "chunk";
+                process.description = description;
+                TriggerInput input = new TriggerInput();
+                input.eventId = "ProcessCreate";
+                input.source = "CRON";
+                input.payload = process;
+                input.headers.put("x-chenile-tenant-id", tenant);
+                triggers.trigger(input);
+              } catch (Throwable e) {
+                failure.set(e);
+              }
+            });
+    thread.start();
+    thread.join();
+    if (failure.get() != null) throw new AssertionError("Trigger failed", failure.get());
+  }
+
+  @Then("tenant {string} has {int} process(es) with description {string}")
+  public void processesWithDescription(String tenant, int expected, String description) {
+    Long found =
+        outbox(tenant)
+            .queryForObject(
+                "select count(*) from process_table where description = ?", Long.class, description);
+    assertEquals("Processes in tenant " + tenant, expected, found == null ? 0 : found.intValue());
   }
 
   private JdbcTemplate outbox(String tenant) {

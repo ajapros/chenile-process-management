@@ -1,6 +1,8 @@
 package org.chenile.configuration.process;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.chenile.core.tenant.TenantScope;
+import org.chenile.core.tenant.TenantSupplier;
 import org.chenile.orchestrator.process.jdbc.JdbcProcessWorkerProperties;
 import org.chenile.orchestrator.process.jdbc.JdbcProcessWorkerRepository;
 import org.chenile.orchestrator.process.jdbc.JdbcProcessWorkerRunner;
@@ -58,7 +60,10 @@ public class JdbcProcessStarterConfiguration {
       JdbcProcessWorkerRepository repository,
       JdbcProcessWorkerProperties properties,
       ObjectProvider<BatchService<?>> batchServiceProvider,
-      ObjectMapper objectMapper) {
-    return new JdbcProcessWorkerRunner(repository, properties, batchServiceProvider, objectMapper);
+      ObjectMapper objectMapper,
+      TenantSupplier tenantSupplier,
+      TenantScope tenantScope) {
+    return new JdbcProcessWorkerRunner(
+        repository, properties, batchServiceProvider, objectMapper, tenantSupplier, tenantScope);
   }
 }

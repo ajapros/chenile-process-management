@@ -8,7 +8,10 @@ import java.util.Date;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledFuture;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.chenile.configuration.core.TenantAutoConfiguration;
+import org.chenile.core.tenant.TenantSupplier;
 import org.chenile.orchestrator.process.configuration.ProcessOutboxConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -24,6 +27,7 @@ class ProcessOutboxConfigurationTest {
   private final ApplicationContextRunner application =
       new ApplicationContextRunner()
           .withUserConfiguration(ProcessOutboxConfiguration.class)
+          .withConfiguration(AutoConfigurations.of(TenantAutoConfiguration.class))
           .withBean(JdbcTemplate.class, () -> new JdbcTemplate(DATA_SOURCE))
           .withBean(
               PlatformTransactionManager.class, () -> new DataSourceTransactionManager(DATA_SOURCE))
@@ -171,7 +175,7 @@ class ProcessOutboxConfigurationTest {
     application
         .withPropertyValues(
             "chenile.process.outbox.run-dispatcher=false",
-            "chenile.process.outbox.tenants= acme , globex ,")
+            "chenile.tenants= acme , globex ,")
         .withBean(
             "multiTenantTargetDataSources",
             java.util.Map.class,
@@ -188,8 +192,8 @@ class ProcessOutboxConfigurationTest {
     application
         .withPropertyValues(
             "chenile.process.outbox.run-dispatcher=false",
-            "chenile.process.outbox.tenants=acme")
-        .withBean(OutboxTenantSupplier.class, () -> () -> List.of("from-registry"))
+            "chenile.tenants=acme")
+        .withBean(TenantSupplier.class, () -> () -> List.of("from-registry"))
         .run(
             context ->
                 assertEquals(

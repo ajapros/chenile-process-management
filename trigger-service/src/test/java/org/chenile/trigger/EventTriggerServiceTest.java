@@ -11,6 +11,7 @@ import org.chenile.base.exception.NotFoundException;
 import org.chenile.core.context.ChenileExchange;
 import org.chenile.core.context.ContextContainer;
 import org.chenile.core.event.EventProcessor;
+import org.chenile.core.tenant.TenantScope;
 import org.chenile.orchestrator.process.outbox.*;
 import org.chenile.trigger.model.*;
 import org.h2.jdbcx.JdbcDataSource;
@@ -50,7 +51,7 @@ class EventTriggerServiceTest {
     repository = new ProcessOutboxRepository(jdbc, manager);
     events = mock(EventProcessor.class);
     var command = new DispatchTriggerCommand(repository, events, mapper);
-    service = new EventTriggerService(repository, command, mapper, manager);
+    service = new EventTriggerService(repository, command, mapper, manager, new TenantScope());
     var policy = OutboxRetryPolicy.defaults();
     policy.initialIntervalMillis = 0;
     policy.maxAttempts = 2;

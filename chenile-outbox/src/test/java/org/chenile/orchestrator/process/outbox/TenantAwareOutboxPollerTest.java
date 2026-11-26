@@ -10,6 +10,8 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
 import org.chenile.core.context.ContextContainer;
+import org.chenile.core.tenant.TenantScope;
+import org.chenile.core.tenant.TenantSupplier;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,15 +21,18 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.jdbc.datasource.lookup.AbstractRoutingDataSource;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Database-per-tenant outbox: each tenant has its own outbox table behind a tenant-routing
- * DataSource, configured like Chenile's multi-datasource-utils (route on the ContextContainer
- * tenant, no lenient fallback, tenant1 as the default).
+ * DataSource, configured like multi-datasource-utils' TenantRoutingDataSource (route on the pinned
+ * tenant, then the ContextContainer tenant; no lenient fallback; tenant1 as the default).
  */
 class TenantAwareOutboxPollerTest {
   private final Map<String, JdbcTemplate> tenantDatabases = new LinkedHashMap<>();
+  private final TenantScope tenantScope = new TenantScope();
+  private DataSourceTransactionManager manager;
   private ProcessOutboxRepository repository;
   private TransactionTemplate transaction;
   private JdbcTemplate routedJdbc;
@@ -52,7 +57,8 @@ class TenantAwareOutboxPollerTest {
         new AbstractRoutingDataSource() {
           @Override
           protected Object determineCurrentLookupKey() {
-            String tenant = ContextContainer.getInstance().getTenant();
+            String tenant = tenantScope.pinnedTenant();
+            if (tenant == null) tenant = ContextContainer.getInstance().getTenant();
             return tenant == null || tenant.isBlank() ? null : tenant.trim();
           }
         };
@@ -61,10 +67,10 @@ class TenantAwareOutboxPollerTest {
     routing.setLenientFallback(false);
     routing.afterPropertiesSet();
     DataSource routed = routing;
-    var manager = new DataSourceTransactionManager(routed);
+    manager = new DataSourceTransactionManager(routed);
     transaction = new TransactionTemplate(manager);
     routedJdbc = new JdbcTemplate(routed);
-    repository = new ProcessOutboxRepository(routedJdbc, manager);
+    repository = new ProcessOutboxRepository(routedJdbc, manager, tenantScope);
   }
 
   @AfterEach
@@ -78,7 +84,7 @@ class TenantAwareOutboxPollerTest {
     enqueueAs("tenant2", command("p2", "tenant2"));
     noTenant();
 
-    new TenantAwareOutboxPoller(dispatcher(ignored -> {}), OutboxTenantSupplier.none()).poll();
+    poller(dispatcher(ignored -> {}), List::of).poll();
 
     assertEquals(0L, pending("tenant1"));
     assertEquals(1L, pending("tenant2"), "the reported bug: tenant2's outbox is never drained");
@@ -92,7 +98,7 @@ class TenantAwareOutboxPollerTest {
     noTenant();
     List<String> handled = new ArrayList<>();
 
-    new TenantAwareOutboxPoller(
+    poller(
             dispatcher(
                 c -> {
                   String tenant = ContextContainer.getInstance().getTenant();
@@ -104,7 +110,7 @@ class TenantAwareOutboxPollerTest {
                           c.id);
                   handled.add(c.processId + "@" + tenant + ":" + sameDatabase);
                 }),
-            OutboxTenantSupplier.of(List.of("tenant1", "tenant2")))
+            () -> List.of("tenant1", "tenant2"))
         .poll();
 
     assertEquals(List.of("p1@tenant1:1", "p2a@tenant2:1", "p2b@tenant2:1"), handled);
@@ -121,9 +127,9 @@ class TenantAwareOutboxPollerTest {
     List<String> handled = new ArrayList<>();
 
     // "unknown" has no DataSource, so routing fails for it, exactly as in multi-datasource-utils.
-    new TenantAwareOutboxPoller(
+    poller(
             dispatcher(c -> handled.add(c.processId)),
-            OutboxTenantSupplier.of(List.of("unknown", "tenant2")))
+            () -> List.of("unknown", "tenant2"))
         .poll();
 
     assertEquals(List.of("p2"), handled);
@@ -136,9 +142,9 @@ class TenantAwareOutboxPollerTest {
     noTenant();
     List<String> seen = new ArrayList<>();
 
-    new TenantAwareOutboxPoller(
+    poller(
             dispatcher(c -> seen.add(ContextContainer.getInstance().getTenant())),
-            OutboxTenantSupplier.of(List.of("tenant2")))
+            () -> List.of("tenant2"))
         .poll();
 
     assertEquals(List.of("tenant2"), seen);
@@ -152,8 +158,8 @@ class TenantAwareOutboxPollerTest {
     context.setTenant("caller");
     context.put("x-caller-only", "kept");
 
-    new TenantAwareOutboxPoller(
-            dispatcher(ignored -> {}), OutboxTenantSupplier.of(List.of("tenant1", "tenant2")))
+    poller(
+            dispatcher(ignored -> {}), () -> List.of("tenant1", "tenant2"))
         .poll();
 
     assertEquals("caller", context.getTenant());
@@ -163,10 +169,55 @@ class TenantAwareOutboxPollerTest {
   @Test
   void blankAndDuplicateTenantsAreIgnored() {
     var poller =
-        new TenantAwareOutboxPoller(
+        poller(
             dispatcher(ignored -> {}),
             () -> java.util.Arrays.asList(" tenant1 ", "", null, "tenant1", "tenant2"));
     assertEquals(List.of("tenant1", "tenant2"), poller.tenants());
+  }
+
+  @Test
+  void aRequiresNewWriteAfterANestedCallStaysOnTheTenantsDatabase() {
+    enqueueAs("tenant2", command("p2", "tenant2"));
+    noTenant();
+    var requiresNew = new TransactionTemplate(manager);
+    requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+    poller(
+            dispatcher(
+                c -> {
+                  if (!"p2".equals(c.processId)) return; // the follow-up itself is drained too
+                  // What a nested Chenile call used to leave behind: no tenant at all.
+                  ContextContainer.getInstance().clear();
+                  requiresNew.executeWithoutResult(
+                      tx -> assertTrue(repository.enqueue(command("follow-up", "tenant2"))));
+                }),
+            () -> List.of("tenant2"))
+        .poll();
+
+    assertEquals(1L, tenantDatabases.get("tenant2").queryForObject(
+        "select count(*) from chenile_process_outbox where process_id='follow-up'", Long.class),
+        "the follow-up landed in tenant2's database");
+    assertEquals(0L, tenantDatabases.get("tenant1").queryForObject(
+        "select count(*) from chenile_process_outbox where process_id='follow-up'", Long.class),
+        "not in the default tenant's database");
+  }
+
+  @Test
+  void aRowTaggedWithAnotherTenantIsRefused() {
+    enqueueAs("tenant2", command("misfiled", "tenant1"));
+    noTenant();
+    List<String> handled = new ArrayList<>();
+
+    poller(dispatcher(c -> handled.add(c.processId)), () -> List.of("tenant2")).poll();
+
+    assertTrue(handled.isEmpty(), "the handler never ran");
+    String error = tenantDatabases.get("tenant2").queryForObject(
+        "select error_message from chenile_process_outbox where process_id='misfiled'", String.class);
+    assertTrue(error.contains("belongs to tenant 'tenant1'"), error);
+  }
+
+  private TenantAwareOutboxPoller poller(OutboxDispatcher dispatcher, TenantSupplier tenants) {
+    return new TenantAwareOutboxPoller(dispatcher, tenants, tenantScope);
   }
 
   private OutboxCommand command(String process, String tenant) {

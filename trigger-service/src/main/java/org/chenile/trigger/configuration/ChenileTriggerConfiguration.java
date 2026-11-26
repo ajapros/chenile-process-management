@@ -2,6 +2,7 @@ package org.chenile.trigger.configuration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.chenile.core.event.EventProcessor;
+import org.chenile.core.tenant.TenantScope;
 import org.chenile.orchestrator.process.configuration.ProcessOutboxConfiguration;
 import org.chenile.orchestrator.process.outbox.ProcessOutboxRepository;
 import org.chenile.trigger.*;
@@ -26,7 +27,8 @@ public class ChenileTriggerConfiguration {
   public EventTriggerService triggerService(
       ProcessOutboxRepository outbox,
       DispatchTriggerCommand command,
-      PlatformTransactionManager manager) {
-    return new EventTriggerService(outbox, command, mapper, manager);
+      PlatformTransactionManager manager,
+      TenantScope tenantScope) {
+    return new EventTriggerService(outbox, command, mapper, manager, tenantScope);
   }
 }

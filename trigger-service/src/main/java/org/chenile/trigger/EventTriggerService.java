@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.*;
 import org.chenile.base.exception.NotFoundException;
 import org.chenile.core.context.ContextContainer;
+import org.chenile.core.tenant.TenantScope;
 import org.chenile.orchestrator.process.outbox.*;
 import org.chenile.trigger.model.*;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -21,14 +22,17 @@ public class EventTriggerService implements TriggerService {
   private final OutboxCommandProducer<OutboxCommand> producer;
   private final ObjectMapper mapper;
   private final TransactionTemplate transactionTemplate;
+  private final TenantScope tenantScope;
   private final TriggerRequests requests = new TriggerRequests();
 
   public EventTriggerService(
       ProcessOutboxRepository outbox,
       DispatchTriggerCommand command,
       ObjectMapper mapper,
-      PlatformTransactionManager manager) {
+      PlatformTransactionManager manager,
+      TenantScope tenantScope) {
     this.outbox = outbox;
+    this.tenantScope = tenantScope;
     this.mapper = mapper;
     producer = new OutboxCommandProducer<>(List.of(command));
     transactionTemplate = new TransactionTemplate(manager);
@@ -69,16 +73,22 @@ public class EventTriggerService implements TriggerService {
     } catch (Exception failure) {
       throw new IllegalArgumentException("Cannot persist trigger submission", failure);
     }
+    // The trigger belongs in its own tenant's outbox. Schedules and file watch raise triggers from
+    // threads with no tenant in their context, so the tenant is pinned for the transaction: a
+    // tenant-routing DataSource then opens the connection on that tenant's database.
     String acceptedId =
-        transactionTemplate.execute(
-            tx -> {
-              try {
-                producer.enqueue(entry);
-              } catch (Exception failure) {
-                throw new IllegalStateException("Cannot enqueue trigger", failure);
-              }
-              return outbox.findByIdempotencyKey(entry.idempotencyKey).orElseThrow().id;
-            });
+        tenantScope.call(
+            tenant,
+            () ->
+                transactionTemplate.execute(
+                    tx -> {
+                      try {
+                        producer.enqueue(entry);
+                      } catch (Exception failure) {
+                        throw new IllegalStateException("Cannot enqueue trigger", failure);
+                      }
+                      return outbox.findByIdempotencyKey(entry.idempotencyKey).orElseThrow().id;
+                    }));
     return new TriggerResult(acceptedId);
   }
 

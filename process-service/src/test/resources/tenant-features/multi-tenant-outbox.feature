@@ -52,3 +52,10 @@ Then the REST response key "mutatedEntity.currentState.stateId" is "PROCESSED"
 When I construct a REST request with header "x-chenile-tenant-id" and value "tenant2"
 And I GET a REST request to URL "/process/${defaultTenantProcessId}"
 Then the http status code is 404
+
+Scenario: A trigger raised by a thread without a tenant starts its process in that tenant's database
+# The scheduler and file watch raise triggers from threads that have no tenant in their context.
+When a background thread raises ProcessCreate for tenant "tenant2" with description "scheduled chunk"
+Then the process outbox of tenant "tenant2" is drained within 10 seconds
+And tenant "tenant2" has 1 process with description "scheduled chunk"
+And tenant "tenant1" has 0 processes with description "scheduled chunk"

@@ -56,17 +56,32 @@ enqueues into the table of the tenant in the request's `ContextContainer`. The s
 tenant, so a plain poll would only ever reach the default tenant's table.
 
 The scheduled task therefore runs `TenantAwareOutboxPoller.poll()`. For each tenant it clears the thread
-context, sets the tenant and calls `OutboxDispatcher.poll()`, so claim, handle, acknowledge and failure
-transactions all open on that tenant's database. Handler changes and the acknowledgement still commit
-together. A failure while draining one tenant is logged and the remaining tenants are still drained; the
-thread's context is restored after each tenant. A row without a `tenant_id` keeps the polling tenant.
+context and calls `OutboxDispatcher.poll()` inside chenile-core's `TenantScope.run(tenant, …)`, which sets
+the tenant in the `ContextContainer` **and pins it on the thread**. multi-datasource-utils'
+`TenantRoutingDataSource` routes by the pinned tenant first, so every connection opened while draining
+goes to that tenant's database: the claim, the handler's transaction, the acknowledgement, and also a
+`REQUIRES_NEW` transaction opened deep inside a handler after code it called changed or cleared the
+`ContextContainer`. Handler changes and the acknowledgement still commit together. A failure while
+draining one tenant is logged and the remaining tenants are still drained; the thread's context is
+restored after each tenant. A row without a `tenant_id` keeps the polling tenant; a row tagged with
+**another** tenant is refused (it fails, retries and ends DEAD) rather than split across two databases.
 
-Tenants are resolved once per polling cycle, from the first of:
+Tenants come from chenile-core's `TenantSupplier`, resolved once per polling cycle. The default
+(`ConfiguredTenantSupplier`) takes the first of:
 
-1. an application `OutboxTenantSupplier` bean (for a tenant registry or a changing tenant list);
-2. `chenile.process.outbox.tenants`, a comma-separated list;
-3. the keys of the `multiTenantTargetDataSources` bean that `multi-datasource-utils` publishes;
-4. none: a single poll in the scheduler thread's context, the behaviour of single-tenant deployments.
+1. `chenile.tenants`, a comma-separated list;
+2. the keys of the `multiTenantTargetDataSources` bean that `multi-datasource-utils` publishes (looked up by
+   bean name, so multi-datasource-utils need not be on the class path);
+3. none: a single poll in the scheduler thread's context, the behaviour of single-tenant deployments.
+
+Define your own `TenantSupplier` bean for a tenant registry or a changing list. The same supplier and
+`TenantScope` drive chenile-scheduler-db's startup load and the JDBC work-queue runner, and the scheduler
+runs each fire as its schedule's tenant. `chenile.tenants` names **routing** tenants (a database per
+tenant); with one shared database leave it unset.
+
+The outbox also fails fast when the transaction manager holds no connection for the `JdbcTemplate`'s
+DataSource: the two would then use different DataSources and outbox rows and receipts would not commit
+with the business change.
 
 So adding `multi-datasource-utils` is enough; no outbox setting is needed. Apply the outbox schema to every
 tenant database. Tenants are drained one after another, up to 100 commands each per cycle; each tenant's

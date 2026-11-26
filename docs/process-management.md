@@ -528,7 +528,7 @@ process-to-process `SUCCESSOR` edges instead of completion-event nodes.
 | `chenile.process.configurator` | `json` | `json` or `database` definition source |
 | `chenile.process.outbox.run-dispatcher` | `true` | schedule dispatcher polling on this instance |
 | `chenile.process.outbox.poll-interval-millis` | `1000` | dispatcher polling interval |
-| `chenile.process.outbox.tenants` | — | tenants whose outbox is polled; defaults to the `multi-datasource-utils` tenants, else single-tenant polling |
+| `chenile.tenants` | — | (chenile-core `TenantSupplier`) tenants whose outbox, JDBC work queue and stored schedules are visited one at a time; defaults to the `multi-datasource-utils` tenants, else single-tenant polling |
 | `chenile.process.outbox.lock-seconds` | `300` | outbox command lease duration |
 | `chenile.process.outbox.max-attempts` | `5` | retries before a command is `DEAD` |
 | `chenile.process.outbox.worker-id` | hostname | claimant identity for leases |
