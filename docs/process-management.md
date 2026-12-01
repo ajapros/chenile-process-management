@@ -204,6 +204,11 @@ Three interchangeable `WorkerStarter` implementations decide where work actually
 - **queue-based** publishes a `WorkListenerInput` envelope (`processId`, `dispatchId`, `payload`, `execDef`) to
   the Chenile pub/sub topic named in the `execDef`, with the process's tenant as `x-chenile-tenant-id` and the
   routing headers `processType` and `workerType` (2.1.35; `start1(...)` still publishes the old `WorkerDto`).
+  Build the starter with a topic template, `new QueueBasedProcessStarter("work-%{x-chenile-tenant-id}")`, to
+  name the topic from the current context headers instead: each `%{header}` is replaced by that header's value
+  when the command runs (the outbox installs the process's tenant first). One topic per client lets each client
+  have its own worker deployment and scale on its own, so one client's large run never queues in front of
+  another's. With a template, the definition's `queue` setting is ignored.
 - **JDBC** inserts a durable `chenile_process_work_item` row (idempotency key, `FOR UPDATE SKIP LOCKED`
   claim, lease, attempt/retry, `DEAD` after the maximum attempts); a runner polls and executes. This is
   the production-grade, KEDA-scalable option.
@@ -375,8 +380,10 @@ carried on completion events so chained processes and subscribers run under the 
 When a process reaches a terminal state it emits a transport-neutral `ProcessCompletedEvent` carrying
 `processId`, `processType`, `tenantId`, `triggerId`, `state`, `input`, `output`, and a `successful` flag.
 A process definition declares a predecessor relationship (`predecessorProcessType`, `predecessorArgs` —
-`INPUT` / `OUTPUT` / `BOTH`), and on completion the matching successors are created as new processes — the
-mechanism for composing one process after another. Predecessor cycles are rejected. The originating
+`INPUT` / `OUTPUT` / `BOTH`), and on a successful completion the matching successors are created as new
+processes — the mechanism for composing one process after another. Only a predecessor that ended `PROCESSED`
+(`successful == true`) starts its successors; one that ended `PROCESSED_WITH_ERRORS` stops the chain, although
+`ProcessCompleted` is still published to every other subscriber. Predecessor cycles are rejected. The originating
 transition commits before the completion command executes. The command publishes once through EventProcessor;
 the existing `ProcessCompleted` subscriber invokes `ProcessManager.processCompleted` through Chenile.
 Framework chaining and application subscribers run in the command transaction, not the originating transition.

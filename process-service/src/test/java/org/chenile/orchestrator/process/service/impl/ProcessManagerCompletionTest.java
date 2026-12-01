@@ -90,12 +90,22 @@ class ProcessManagerCompletionTest {
   }
 
   @Test
-  void failedCompletionAlsoStartsMatchesAndPreservesPlainTextAndNullArguments() throws Exception {
+  void failedCompletionStartsNoSuccessor() {
     ProcessManagerImpl manager = manager();
     when(manager.processConfigurator.findByPredecessorProcessType("import"))
         .thenReturn(List.of(definition("notify")));
     ProcessCompletedEvent event = event();
     event.successful = false;
+    assertEquals(List.of(), manager.processCompleted(event));
+    verify(manager, never()).create(any(Process.class));
+  }
+
+  @Test
+  void successfulCompletionPreservesPlainTextAndNullArguments() throws Exception {
+    ProcessManagerImpl manager = manager();
+    when(manager.processConfigurator.findByPredecessorProcessType("import"))
+        .thenReturn(List.of(definition("notify")));
+    ProcessCompletedEvent event = event();
     event.input = "plain text input";
     event.output = null;
     manager.processCompleted(event);

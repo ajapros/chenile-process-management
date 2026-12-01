@@ -100,6 +100,9 @@ public class ProcessManagerImpl extends StateEntityServiceImpl<Process> implemen
 
   private List<StateEntityServiceResponse<Process>> startSuccessors(ProcessCompletedEvent event) {
     List<StateEntityServiceResponse<Process>> responses = new ArrayList<>();
+    // Only a predecessor that ended PROCESSED starts its successors; one that ended
+    // PROCESSED_WITH_ERRORS stops the chain. Other ProcessCompleted subscribers still see it.
+    if (!event.successful) return responses;
     for (ProcessDef definition :
         processConfigurator.findByPredecessorProcessType(event.processType)) {
       if (!outbox.checkIdempotency("CHAIN", receiptKey(event.processId, definition.processType)))

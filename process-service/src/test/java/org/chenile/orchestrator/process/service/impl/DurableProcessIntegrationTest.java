@@ -206,7 +206,8 @@ class DurableProcessIntegrationTest {
         .when(workers)
         .start(any());
     dispatcher.drainAll(20);
-    assertEquals(1, processes.findByPredecessorId(id).size());
+    // The compensated process ended PROCESSED_WITH_ERRORS, so it starts no successor.
+    assertTrue(processes.findByPredecessorId(id).isEmpty());
     assertEquals(0L, outbox.backlogCount());
   }
 

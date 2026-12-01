@@ -51,6 +51,7 @@ Edit them, then run `jgen -f process-specs/input-file.json`. Key fields:
 | `serverDeploymentUrl` / `workerDeploymentUrl` / `registryDeploymentUrl` | `http://localhost:8000/8001/8002` defaults |
 | `transport` | `kafka` (the only supported transport today) |
 | `workTopic` | default Kafka topic (`${application}-work`) for any definition lacking `config.queue` |
+| `topicPerClient` | `n` by default; `y` names the topic per client, `<workTopic>-<tenant id>`, and generates one worker deployment per client (`PROCESS_WORK_CLIENT=<tenant> ./run-workers.sh`) |
 | `super_pom`, `dependencies` | optional parent POM + extra server-service dependencies |
 
 The process spec keeps the runtime's native shape (not the old `processes[]` array):
